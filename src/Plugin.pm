@@ -31,6 +31,7 @@ use Slim::Utils::Strings qw(string);
 
 use LWP::UserAgent;
 use JSON::XS;
+use Storable qw(dclone);
 use Data::Dumper;
 
 use Plugins::CustomClockHelper::StyleSettings;
@@ -57,6 +58,14 @@ my $refreshCustomItems = undef;
 my $customItemProviders = {};
 my $refreshGeneration = 0;
 my $customItemRefreshTimeout = 60;
+
+# The online style catalog (~280 KB) is fetched synchronously, and getStyles()
+# runs several times per style edit and on every 'customclock styles' query.
+# Keep the last result for a while so LMS doesn't block on the network each time.
+# Always hand out copies: saveHandler() edits the items of a style in place.
+my $onlineStylesCache = undef;   # { time => epoch, ok => 0|1, styles => {key => style} }
+my $onlineStylesCacheTTL = 3600; # successful fetch
+my $onlineStylesRetryTTL = 300;  # failed fetch, before trying again
 
 $prefs->migrate(2, sub {
 	$prefs->set('customitemsstartuprefreshinterval', 60);
@@ -446,43 +455,59 @@ sub getStyles {
 	# snapshot is actually authoritative for online styles.
 	my $onlineOk = 1;
 	if(!$localOnly) {
-		$onlineOk = 0;
-		# Short explicit timeout: this runs inline in the request-handling
-		# path, and LWP's default (180s) would let a slow/unreachable
-		# remote catalog server stall LMS web/CLI requests.
-		my $http = LWP::UserAgent->new(timeout => 5);
-		my $response = $http->get("http://lms.hashsum.org/clockstyles8.json");
-		if($response->is_success) {
-			my $jsonStyles = $response->content;
-			eval {
-				my $decodedStyles = JSON::XS::decode_json($jsonStyles);
-				if(ref($decodedStyles) eq 'HASH' && ref($decodedStyles->{'data'}) eq 'HASH' && ref($decodedStyles->{'data'}->{'item_loop'}) eq 'ARRAY') {
-					my $stylesArray = $decodedStyles->{'data'}->{'item_loop'};
-					my $allValid = 1;
-					for my $item (@$stylesArray) {
-						my $key = getStyleKey($item);
-						if(defined($key)) {
-							$styles->{$key} = $item;
-						}else {
-							$log->warn("Ignoring invalid online style");
-							$allValid = 0;
-						}
-					}
-					if($allValid) {
-						$log->debug("Got online styles");
-						$onlineOk = 1;
-					}else {
-						$log->error("Online style catalog contained invalid entries; treating snapshot as non-authoritative for deletions");
-					}
-				}else {
-					$log->error("Online style catalog has an unexpected structure; treating snapshot as non-authoritative for deletions");
-				}
-			};
-			if ($@) {
-				$log->error("Failed parse online styles:\n$@\n");
-			}
+		my $now = time();
+		if(defined($onlineStylesCache) && $now - $onlineStylesCache->{'time'} < ($onlineStylesCache->{'ok'} ? $onlineStylesCacheTTL : $onlineStylesRetryTTL)) {
+			$log->debug("Using cached online styles");
+			$styles = dclone($onlineStylesCache->{'styles'});
+			$onlineOk = $onlineStylesCache->{'ok'};
 		}else {
-			$log->error("Unable to get online styles");
+			$onlineOk = 0;
+			# Short explicit timeout: this runs inline in the request-handling
+			# path, and LWP's default (180s) would let a slow/unreachable
+			# remote catalog server stall LMS web/CLI requests.
+			my $http = LWP::UserAgent->new(timeout => 5);
+			my $response = $http->get("http://lms.hashsum.org/clockstyles8.json");
+			if($response->is_success) {
+				my $jsonStyles = $response->content;
+				eval {
+					my $decodedStyles = JSON::XS::decode_json($jsonStyles);
+					if(ref($decodedStyles) eq 'HASH' && ref($decodedStyles->{'data'}) eq 'HASH' && ref($decodedStyles->{'data'}->{'item_loop'}) eq 'ARRAY') {
+						my $stylesArray = $decodedStyles->{'data'}->{'item_loop'};
+						my $allValid = 1;
+						for my $item (@$stylesArray) {
+							my $key = getStyleKey($item);
+							if(defined($key)) {
+								$styles->{$key} = $item;
+							}else {
+								$log->warn("Ignoring invalid online style");
+								$allValid = 0;
+							}
+						}
+						if($allValid) {
+							$log->debug("Got online styles");
+							$onlineOk = 1;
+						}else {
+							$log->error("Online style catalog contained invalid entries; treating snapshot as non-authoritative for deletions");
+						}
+					}else {
+						$log->error("Online style catalog has an unexpected structure; treating snapshot as non-authoritative for deletions");
+					}
+				};
+				if ($@) {
+					$log->error("Failed parse online styles:\n$@\n");
+				}
+			}else {
+				$log->error("Unable to get online styles");
+			}
+			if($onlineOk || !defined($onlineStylesCache)) {
+				$onlineStylesCache = { 'time' => $now, 'ok' => $onlineOk, 'styles' => dclone($styles) };
+			}else {
+				# Keep serving the last good catalog, but retry sooner.
+				$log->warn("Using last known online styles");
+				$styles = dclone($onlineStylesCache->{'styles'});
+				$onlineStylesCache->{'time'} = $now - $onlineStylesCacheTTL + $onlineStylesRetryTTL;
+				$onlineOk = $onlineStylesCache->{'ok'};
+			}
 		}
 	}
 	my $localStyles = $prefs->get("styles");
