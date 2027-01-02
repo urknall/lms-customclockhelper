@@ -8,83 +8,44 @@
 	[% ELSIF !licensed %]
 		<p><b>[% "PLUGIN_CUSTOMCLOCKHELPER_LICENSE_REQUIRED" | string %]</b></p>
 	[% ELSE %]
+			<style type="text/css">
+				#cchEditor { display: flex; flex-wrap: wrap; gap: 0 2em; align-items: flex-start; }
+				#cchEditor > #cchPreview { position: sticky; top: 0; flex: 0 1 auto; max-width: min(100%, 562px); }
+				#cchEditor > #cchItem { flex: 1 1 27em; min-width: 0; }
+				#cchItem td { padding: 3px 8px 3px 0; }
+				#cchItem input[type=text], #cchItem select { max-width: 100%; width: auto; }
+				#cchStyle { margin-top: 1em; }
+				#cchEditor .cchStyleTable td, .cchStyleTable td { padding: 1px 8px 1px 0; vertical-align: middle; }
+				.cchStyleTable table { border-spacing: 0; }
+				#cchEditor .cchStyleTable { width: 100%; }
+				#cchEditor .cchStyleTable td:first-child { width: 1%; }
+				#cchEditor .cchStyleTable input[type=text] { width: 100%; max-width: 26em; box-sizing: border-box; }
+				#cchPreviewCanvas { max-width: 100%; max-height: 600px; box-sizing: border-box; }
+				.cchStyleTable .cchCheckbox { display: inline-block; margin-right: 1.5em; white-space: nowrap; }
+				#cchStyle > summary { cursor: pointer; font-weight: bold; padding: 0.5em 0; }
+			</style>
+			<div id="cchEditor">
+				[% PROCESS plugins/CustomClockHelper/settings/stylepreview.html %]
+				<div id="cchItem">
 		[% IF pluginCustomClockHelperStyle %]
-			<input type="hidden" name="style" value="[% pluginCustomClockHelperStyle | html %]">
-		[% END %]
-		<table border="0">
-			[% IF pluginCustomClockHelperStyle %]
-				<tr><td colspan="2">
-					<input type="button" value="[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_STYLESETTINGS_EXPORT"|string %]" onClick="window.open('[% webroot %]plugins/CustomClockHelper/export.binfile?style=[% pluginCustomClockHelperStyle | uri %]')">
-					<input type="checkbox" name="delete" id="delete" value="1"><label for="delete">[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_STYLESETTINGS_DELETE"|string %]</label>
-				</td></tr>
-				<tr><td>&nbsp;</td></tr>
-			[% END %]
-			[%- FOREACH property IN pluginCustomClockHelperStyleProperties %]
-				<tr>
-					[%- propertyid = "property_" _ property.id %]
-					<td nowrap><label for="[% propertyid %]">[% property.id | html %]</label></td><td>
-					[% IF property.type == 'singlelist' %]
-						<table border="0">
-							<tr><td>
-								<select name="[% propertyid %]">
-								[%- FOREACH item = property.values %]
-									<option name="[% item.id %]" id="[% item.id %]" value="[% item.id %]" [% IF item.id == property.value %]selected[% END %]>[% item.name | html %]</option>
-								[%- END %]
-								</select>
-							</td></tr>
-						</table>
-					[% ELSIF property.type == 'optionalsinglelist' %]
-						<table border="0">
-							<tr><td>
-								<select name="[% propertyid %]">
-									<option name="" id="" value="" [% IF property.value == "" %]selected[% END %]></option>
-								[%- FOREACH item = property.values %]
-									<option name="[% item.id %]" id="[% item.id %]" value="[% item.id %]" [% IF item.id == property.value %]selected[% END %]>[% item.name | html %]</option>
-								[%- END %]
-								</select>
-							</td></tr>
-						</table>
-					[% ELSIF property.type == 'checkboxes' %]
-						<table border="0">[% USE table property.values, cols=3, pad=0 %]
-							[%- FOREACH itemrow = table.rows %]
-								<tr>
-								[%- FOREACH item = itemrow %]
-									[%- itemid = propertyid _ "_" _ item.value %]
-									[%- IF not loop.first %]
-										<td>[% nbsp = "&nbsp"; nbsp.repeat(10) %]</td>
-									[%- END %]
-									<td><input type="checkbox" name="[% itemid %]" id="[% itemid %]" value="1" [% item.selected ? "checked" : "" %]>
-									<label for="[% itemid %]">[% item.value | html %]</label></td>
-								[%- END %]
-								</tr>
-							[%- END %]
-						</table>
-					[% ELSE %]
-						<input type="text" name="[% propertyid | html %]" size="50" id="[% propertyid | html %]" value="[% property.value | html %]">
-					[% END %]
-					</td>
-				</tr>
-				<tr><td>&nbsp;</td></tr>
-			[%- END %]
-			[% IF pluginCustomClockHelperStyle %]
-				<tr><td colspan="2"><hr></hr></td></tr>
+				<input type="hidden" name="style" value="[% pluginCustomClockHelperStyle | html %]">
+				<table border="0">
 				<tr><td><b>[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_STYLESETTINGS_ITEMS"|string %]</b></td><td>
-					<select name="items" onchange="location.href=options[selectedIndex].value">
+					<select name="items" id="cchItemPicker" onchange="location.href=options[selectedIndex].value">
 					<option name="0" id="0" value="[% webroot %]settings/server/plugins/CustomClockHelper/settings/stylesettings.html?style=[% pluginCustomClockHelperStyle | uri %]"></option>
 					<option name="new" id="new" value="[% webroot %]settings/server/plugins/CustomClockHelper/settings/stylesettings.html?style=[% pluginCustomClockHelperStyle | uri %]&itemnew=1">New item...</option>
 					[%- FOREACH item = pluginCustomClockHelperStyleItems %]
 						<option name="[% item.id | html %]" id="[% item.id | html %]" value="[% webroot %]settings/server/plugins/CustomClockHelper/settings/stylesettings.html?style=[% pluginCustomClockHelperStyle | uri %]&pluginCustomClockHelperStyleItemNo=[% item.id | uri %]" [% IF item.id == pluginCustomClockHelperStyleItemNo %]selected[% END %]>[% item.name | html %]</option>
 					[%- END %]
 					</select>
-					<input type="button" value="Delete" onclick="location.href='[% webroot %]settings/server/plugins/CustomClockHelper/settings/stylesettings.html?style=[% pluginCustomClockHelperStyle | uri %]&property_name=[% pluginCustomClockHelperStyle | uri %]&pluginCustomClockHelperStyleItemNo=[% pluginCustomClockHelperStyleItemNo | uri %]&saveSettings=1&itemdelete=1'">
+					[% IF pluginCustomClockHelperStyleItemNo %]<input type="button" value="[% "DELETE" | string %]" onclick="location.href='[% webroot %]settings/server/plugins/CustomClockHelper/settings/stylesettings.html?style=[% pluginCustomClockHelperStyle | uri %]&property_name=[% pluginCustomClockHelperStyle | uri %]&pluginCustomClockHelperStyleItemNo=[% pluginCustomClockHelperStyleItemNo | uri %]&saveSettings=1&itemdelete=1'">[% END %]
 				</td></tr>
 
-				<tr><td>&nbsp;</td></tr>
 				[% IF pluginCustomClockHelperStyleItemNo %]
 				<input type="hidden" name="pluginCustomClockHelperStyleItemNo" value="[% pluginCustomClockHelperStyleItemNo | html %]">
 				[% END %]
 				[%- FOREACH property IN pluginCustomClockHelperStyleItemProperties %]
-					<tr>
+					<tr class="cchItemRow" data-property="[% property.id | html %]">
 						[%- propertyid = "itemproperty_" _ property.id %]
 						<td nowrap><label for="[% propertyid %]">[% property.id | html %]</label></td><td>
 						[% IF property.type == 'singlelist' %]
@@ -136,14 +97,108 @@
 								[%- END %]
 							</table>
 						[% ELSE %]
-							<input type="text" name="[% propertyid | html %]" size="50" id="[% propertyid | html %]" value="[% property.value | html %]">
+							<input type="text" name="[% propertyid | html %]" size="[% property.id.match('^(posx|posy|width|height|order|period|margin|interval|.*size|.*height)$') ? 8 : 40 %]" id="[% propertyid | html %]" value="[% property.value | html %]">
 						[% END %]
 						</td>
 					</tr>
-					<tr><td>&nbsp;</td></tr>
-				[%- END %]
+					[%- END %]
+				</table></div>
+			</div>
+			<details id="cchStyle"><summary>[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_STYLE_PROPERTIES" | string %]</summary>
+		[% END %]
+		<table border="0" class="cchStyleTable">
+			[% IF pluginCustomClockHelperStyle %]
+				<tr><td colspan="2">
+					<input type="checkbox" name="delete" id="delete" value="1"><label for="delete">[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_STYLESETTINGS_DELETE"|string %]</label>
+				</td></tr>
+			[% END %]
+			[%- FOREACH property IN pluginCustomClockHelperStyleProperties %]
+				<tr[% IF property.hidden %] style="display:none"[% END %]>
+					[%- propertyid = "property_" _ property.id %]
+					<td nowrap><label for="[% propertyid %]">[% property.label || property.id | html %]</label></td><td>
+					[% IF property.type == 'singlelist' %]
+						<table border="0">
+							<tr><td>
+								<select name="[% propertyid %]">
+								[%- FOREACH item = property.values %]
+									<option name="[% item.id %]" id="[% item.id %]" value="[% item.id %]" [% IF item.id == property.value %]selected[% END %]>[% item.name | html %]</option>
+								[%- END %]
+								</select>
+							</td></tr>
+						</table>
+					[% ELSIF property.type == 'optionalsinglelist' %]
+						<table border="0">
+							<tr><td>
+								<select name="[% propertyid %]">
+									<option name="" id="" value="" [% IF property.value == "" %]selected[% END %]></option>
+								[%- FOREACH item = property.values %]
+									<option name="[% item.id %]" id="[% item.id %]" value="[% item.id %]" [% IF item.id == property.value %]selected[% END %]>[% item.name | html %]</option>
+								[%- END %]
+								</select>
+							</td></tr>
+						</table>
+					[% ELSIF property.type == 'checkboxes' %]
+						[%- FOREACH item = property.values %]
+							[%- itemid = propertyid _ "_" _ item.value %]
+							<span class="cchCheckbox"><input type="checkbox" name="[% itemid %]" id="[% itemid %]" value="1" [% item.selected ? "checked" : "" %]>
+							<label for="[% itemid %]">[% item.value | html %]</label></span>
+						[%- END %]
+					[% ELSE %]
+						<input type="text" name="[% propertyid | html %]" size="50" id="[% propertyid | html %]" value="[% property.value | html %]">
+					[% END %]
+					</td>
+				</tr>
 			[%- END %]
 		</table>
+		<script type="text/javascript">
+		// A list with the wallpapers of the Squeezebox Touch for the background.
+		// The text field only shows for an image of your own.
+		(function() {
+			var input = document.getElementById('property_background');
+			if (!input) {
+				return;
+			}
+			var PATH = 'applets/SetupWallpaper/wallpaper/fab4_';
+			var CUSTOM = 'custom';
+			var select = document.createElement('select');
+			function add(value, text) {
+				var option = document.createElement('option');
+				option.value = value;
+				option.text = text;
+				select.appendChild(option);
+			}
+			add('', '[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_UI_NONE" | string | replace("'", "\\'") %]');
+			['Allegro', 'Black', 'Encore', 'Harmony', 'Nocturne', 'Quartet', 'Sonata', 'Symphony', 'Vibrato'].forEach(function(name) {
+				add(PATH + name.toLowerCase() + '.png', name + ' (Touch)');
+			});
+			add(CUSTOM, '[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_UI_OWNIMAGE" | string | replace("'", "\\'") %]');
+			select.value = input.value;
+			if (select.selectedIndex < 0) {
+				select.value = CUSTOM;
+			}
+			function update() {
+				input.style.display = select.value === CUSTOM ? '' : 'none';
+			}
+			select.addEventListener('change', function() {
+				var own = select.value === CUSTOM;
+				update();
+				if (own && input.value.indexOf(PATH) === 0) {
+					input.value = '';
+				} else if (!own) {
+					input.value = select.value;
+				}
+				input.dispatchEvent(new Event('change', { bubbles: true }));
+				if (own) {
+					input.focus();
+				}
+			});
+			input.parentNode.insertBefore(select, input);
+			update();
+		})();
+		</script>
+		[% IF pluginCustomClockHelperStyle %]</details>
+			[% PROCESS plugins/CustomClockHelper/settings/styleitemeditor.html %]
+		[% ELSE %]</div></div>[% END %]
 	[% END %]
 [% PROCESS settings/footer.html %]
 

@@ -59,6 +59,7 @@ sub pages {
 	my %page = (
 		'name' => Slim::Utils::Strings::string('SETUP_PLUGIN_CUSTOMCLOCKHELPER_SETTINGS'),
 		'page' => page(),
+		'action' => 'settings',
 	);
 	push @pages,\%page;
 	return \@pages;
@@ -86,6 +87,12 @@ sub handler {
   	}
 	my $titleFormats = $prefs->get("titleformats");
         $params->{'prefs'}->{"pluginCustomClockHelperTitleFormats"} = $titleFormats;
+
+	my ($gallery, $previews) = Plugins::CustomClockHelper::StyleSettings::getGallery();
+	if(@$gallery) {
+		$params->{'pluginCustomClockHelperGallery'} = $gallery;
+		$params->{'pluginCustomClockHelperGalleryPreviews'} = $previews;
+	}
 
 	return $class->SUPER::handler($client, $params);
 }

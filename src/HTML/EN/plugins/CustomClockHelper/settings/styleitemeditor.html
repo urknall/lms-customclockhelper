@@ -1,0 +1,480 @@
+[%# Turns the plain item fields into grouped fields with a colour palette, alignment icons and
+    readable names. The original form fields stay in place and hold the values, so saving is
+    unchanged and the page still works without JavaScript. %]
+<style type="text/css">
+	#cchItem details { margin: 0 0 0.6em 0; }
+	#cchItem details > summary { cursor: pointer; font-weight: bold; padding: 0.3em 0; }
+	#cchItem .cchButtons { display: inline-grid; gap: 3px; }
+	#cchItem button.cchButton { all: unset; box-sizing: border-box; cursor: pointer; width: 30px; height: 30px; padding: 4px; border: 1px solid #888; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; }
+	#cchItem button.cchSwatch { width: 26px; height: 26px; border-radius: 13px; }
+	#cchItem button.cchButton:focus-visible { outline: 2px solid #4a90d9; outline-offset: 1px; }
+	#cchItem button.cchButton[aria-pressed=true] { box-shadow: 0 0 0 2px #ff00ff; }
+	#cchItem button.cchButton svg { width: 100%; height: 100%; display: block; }
+	#cchItem input.cchColor { width: 40px !important; height: 28px; padding: 0; vertical-align: middle; cursor: pointer; }
+	#cchItem input[type=number] { background: transparent; color: inherit; font: inherit; border: 0; border-bottom: 1px solid #888; padding: 4px; }
+	#cchItem tr.cchItemRow > td { vertical-align: middle; }
+	#cchItem tr.cchItemRow > td:first-child { width: 11em; white-space: normal; }
+	#cchItem .cchHidden { display: none !important; }
+	#cchItem .cchInactive { opacity: 0.5; }
+</style>
+<script type="text/javascript">
+(function() {
+	var labels = [% pluginCustomClockHelperLabels || '{}' %];
+	var fonts = [% pluginCustomClockHelperFonts || '[]' %];
+	var form = document.settingsForm || document.forms[0];
+	var container = document.getElementById('cchItem');
+	var picker = document.getElementById('cchItemPicker');
+	if (!form || !container) {
+		return;
+	}
+
+	var TYPE_GROUPS = [
+		['time', /^(timetext|alarmtimetext|timeicon)$/],
+		['text', /^text$/],
+		['weather', /^sdt(text|icon|weather.*)$/],
+		['music', /^(track|switchingtrack|cover|rating|songinfo|elapsedimage|rotatingimage)/],
+		['analog', /^(clock|hour|minute|second)image$/],
+		['status', /^(playstatus|shufflestatus|repeatstatus|alarm|wireless|sleep|battery)icon$/],
+		['meter', /meter$/],
+		['sport', /^sdt/],
+		['other', /./]
+	];
+	var FIELD_GROUPS = [
+		['position', /^(posx|posy|align|width|height|size)$/],
+		['look', /^(.*color|font|fontfile|fontsize|shadow.)$/],
+		['advanced', /^(visibility.*|order|margin|animate|dynamic|scrolling|decodehtml|fonturl|line.*|frame.*|clip.*|interval|refreshinterval|offset|step|noofrows|selected|separator|attr\..*|speed|initialangle|finalangle)$/],
+		['content', /./]
+	];
+	var GROUP_ORDER = ['content', 'position', 'look', 'advanced'];
+	var FIELD_ORDER = ['itemtype', 'text', 'sdtformat', 'format', 'logotype', 'period', 'posx', 'posy', 'align', 'width', 'height', 'color', 'font', 'fontfile', 'fontsize', 'shadowcolor', 'shadowx', 'shadowy'];
+	var COLORS = [
+		['white', '#ffffff'], ['lightgray', '#cccccc'], ['gray', '#888888'], ['darkgray', '#444444'], ['black', '#000000'],
+		['lightred', '#ff0000'], ['red', '#cc0000'], ['darkred', '#880000'],
+		['lightyellow', '#ffff00'], ['yellow', '#cccc00'], ['darkyellow', '#888800'],
+		['lightgreen', '#00ff00'], ['green', '#00cc00'], ['darkgreen', '#008800'],
+		['lightblue', '#0000ff'], ['blue', '#0000cc'], ['darkblue', '#000088']
+	];
+
+	function label(kind, id) {
+		return labels[kind + '_' + id] || id;
+	}
+
+	function matchGroup(groups, id) {
+		for (var i = 0; i < groups.length; i++) {
+			if (groups[i][1].test(id)) {
+				return groups[i][0];
+			}
+		}
+	}
+
+	function field(name) {
+		return form.elements['itemproperty_' + name];
+	}
+
+	function changed(el) {
+		el.dispatchEvent(new Event('change', { bubbles: true }));
+	}
+
+	function create(tag, className, text) {
+		var el = document.createElement(tag);
+		if (className) {
+			el.className = className;
+		}
+		if (text !== undefined) {
+			el.textContent = text;
+		}
+		return el;
+	}
+
+	function button(className, title, onclick) {
+		var el = create('button', 'cchButton ' + className);
+		el.type = 'button';
+		el.title = title;
+		el.setAttribute('aria-label', title);
+		el.addEventListener('click', onclick);
+		return el;
+	}
+
+	// Rename the options of a list and put them in groups.
+	function groupTypes(select) {
+		var groups = {};
+		var options = Array.prototype.slice.call(select.options);
+		var selected = select.value;
+		options.forEach(function(option) {
+			option.text = label('type', option.value);
+			var id = matchGroup(TYPE_GROUPS, option.value);
+			(groups[id] = groups[id] || []).push(option);
+		});
+		TYPE_GROUPS.forEach(function(group) {
+			if (groups[group[0]]) {
+				var el = create('optgroup');
+				el.label = label('typegroup', group[0]);
+				groups[group[0]].forEach(function(option) {
+					el.appendChild(option);
+				});
+				select.appendChild(el);
+			}
+		});
+		select.value = selected;
+	}
+
+	// Each item type has its own fields, so load them; nothing is saved by this.
+	function changeType() {
+		var url = new URL('[% webroot %]settings/server/plugins/CustomClockHelper/settings/stylesettings.html', location.href);
+		url.searchParams.set('style', form.elements['style'].value);
+		url.searchParams.set('pluginCustomClockHelperStyleItemNo', form.elements['pluginCustomClockHelperStyleItemNo'].value);
+		url.searchParams.set('itemtypechange', '1');
+		for (var i = 0; i < form.elements.length; i++) {
+			var el = form.elements[i];
+			if (/^itemproperty_/.test(el.name) && el.value !== '') {
+				url.searchParams.set(el.name, el.value);
+			}
+		}
+		location.href = url.href;
+	}
+
+	function toHex(value) {
+		var i;
+		for (i = 0; i < COLORS.length; i++) {
+			if (COLORS[i][0] === value.toLowerCase()) {
+				return COLORS[i][1];
+			}
+		}
+		var match = value.match(/^(?:0x)?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i);
+		return match ? '#' + match[1].toLowerCase() : '#cccccc';
+	}
+
+	function colorPalette(name, cell) {
+		var input = field(name);
+		var custom = create('input', 'cchColor');
+		custom.type = 'color';
+		custom.title = label('ui', 'customcolor');
+		custom.setAttribute('aria-label', custom.title);
+		var grid = create('span', 'cchButtons');
+		grid.style.gridTemplateColumns = 'repeat(9, 26px)';
+		var buttons = COLORS.map(function(color) {
+			var el = button('cchSwatch', color[0], function() {
+				input.value = color[0];
+				changed(input);
+			});
+			el.style.backgroundColor = color[1];
+			grid.appendChild(el);
+			return el;
+		});
+		var none = null;
+		if (name === 'shadowcolor') {
+			none = button('cchSwatch', label('ui', 'none'), function() {
+				input.value = '';
+				changed(input);
+			});
+			none.textContent = '\u2715';
+			grid.appendChild(none);
+		}
+		custom.addEventListener('input', function() {
+			input.value = '0x' + custom.value.substring(1) + 'ff';
+			changed(input);
+		});
+		function update() {
+			custom.value = toHex(input.value);
+			buttons.forEach(function(el, i) {
+				el.setAttribute('aria-pressed', COLORS[i][0] === input.value.toLowerCase());
+			});
+			if (none) {
+				none.setAttribute('aria-pressed', input.value === '');
+				['shadowx', 'shadowy'].forEach(function(id) {
+					container.querySelector('tr[data-property=' + id + ']').classList.toggle('cchInactive', input.value === '');
+				});
+			}
+		}
+		input.addEventListener('change', update);
+		hideOriginal(cell);
+		cell.appendChild(grid);
+		cell.appendChild(document.createTextNode(' '));
+		cell.appendChild(custom);
+		update();
+	}
+
+	function alignIcon(value, isText) {
+		var svg = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">';
+		if (isText) {
+			[16, 10, 16, 8].forEach(function(length, i) {
+				var x = value === 'left' ? 0 : (value === 'right' ? 16 - length : (16 - length) / 2);
+				svg += '<path d="M' + x + ' ' + (2 + i * 4) + 'h' + length + '"/>';
+			});
+		} else {
+			var cx = /left/.test(value) ? 4.5 : (/right/.test(value) ? 11.5 : 8);
+			var cy = /top/.test(value) ? 4.5 : (/bottom/.test(value) ? 11.5 : 8);
+			svg += '<rect x="1" y="1" width="14" height="14" stroke-opacity="0.5"/><rect x="' + (cx - 2) + '" y="' + (cy - 2) + '" width="4" height="4" fill="currentColor" stroke="none"/>';
+		}
+		return svg + '</svg>';
+	}
+
+	function alignButtons(cell, type) {
+		var select = field('align');
+		var row = ['left', 'center', 'right'];
+		// Text is one line, so left/center/right is enough unless the style already uses more.
+		var isText = /text$/.test(type) && !/top|bottom/.test(select.value);
+		var values = isText ? row : ['top-left', 'top', 'top-right'].concat(row, ['bottom-left', 'bottom', 'bottom-right']);
+		var grid = create('span', 'cchButtons');
+		grid.style.gridTemplateColumns = 'repeat(3, 30px)';
+		var buttons = values.map(function(value) {
+			var el = button('', label('align', value), function() {
+				select.value = value;
+				changed(select);
+			});
+			el.innerHTML = alignIcon(value, isText);
+			grid.appendChild(el);
+			return el;
+		});
+		function update() {
+			buttons.forEach(function(el, i) {
+				// The applet centers items without an alignment.
+				el.setAttribute('aria-pressed', values[i] === (select.value || 'center'));
+			});
+		}
+		select.addEventListener('change', update);
+		hideOriginal(cell);
+		cell.appendChild(grid);
+		update();
+	}
+
+	function hideOriginal(cell) {
+		Array.prototype.slice.call(cell.children).forEach(function(el) {
+			el.classList.add('cchHidden');
+		});
+	}
+
+	function checkbox(name, cell) {
+		var select = field(name);
+		var box = create('input');
+		box.type = 'checkbox';
+		box.id = 'cchCheck_' + name;
+		box.checked = select.value === 'true';
+		box.addEventListener('change', function() {
+			select.value = box.checked ? 'true' : 'false';
+			changed(select);
+		});
+		var text = create('label', '', label('ui', 'on'));
+		text.htmlFor = box.id;
+		hideOriginal(cell);
+		cell.appendChild(box);
+		cell.appendChild(text);
+	}
+
+	// A list to choose from; the text field only shows for a value of your own.
+	function choice(name, cell) {
+		var input = field(name);
+		var select = form.elements['combobox_itemproperty_' + name];
+		if (!select) {
+			return;
+		}
+		var CUSTOM = '\u0001custom';
+		if (name === 'period') {
+			Array.prototype.forEach.call(select.options, function(option) {
+				if (option.value !== '') {
+					option.text = label('period', option.value);
+				}
+			});
+		}
+		var own = create('option', '', label('ui', 'custom'));
+		own.value = CUSTOM;
+		select.appendChild(own);
+		input.parentNode.insertBefore(select, input);
+		select.removeAttribute('onchange');
+		select.onchange = null;
+		function known(value) {
+			return Array.prototype.some.call(select.options, function(option) {
+				return option.value === value && option.value !== CUSTOM;
+			});
+		}
+		function update() {
+			var isKnown = known(input.value);
+			select.value = isKnown ? input.value : CUSTOM;
+			input.classList.toggle('cchHidden', isKnown);
+		}
+		select.addEventListener('change', function() {
+			if (select.value === CUSTOM) {
+				input.classList.remove('cchHidden');
+				input.focus();
+			} else {
+				input.value = select.value;
+				input.classList.add('cchHidden');
+			}
+		});
+		update();
+	}
+
+	// The fonts behind the font URL of the style. A style without a URL gets the
+	// one of the font that is chosen. The URL of the item itself only holds
+	// fonts of the applet, or an address of an older style.
+	function fontRow() {
+		var file = field('fontfile'), url = field('fonturl');
+		var styleUrl = form.elements['property_fonturl'];
+		var fillStyleUrl = styleUrl.value === '';
+		var known = [
+			{ file: '', url: '', name: label('ui', 'defaultfont') },
+			{ file: 'FreeSans.ttf', url: 'FreeSans.ttf', name: 'FreeSans' },
+			{ file: 'FreeSansBold.ttf', url: 'FreeSansBold.ttf', name: 'FreeSans Bold' }
+		].concat(fonts.map(function(font) {
+			return { file: font.file, url: '', name: font.name, source: font.url };
+		}));
+		var row = create('tr', 'cchItemRow');
+		row.setAttribute('data-property', 'font');
+		row.appendChild(create('td')).appendChild(create('label'));
+		var select = row.appendChild(create('td')).appendChild(create('select'));
+		var own = null;
+		function current() {
+			for (var i = 0; i < known.length; i++) {
+				if (known[i].file === file.value && known[i].url === url.value && (!known[i].source || styleUrl.value)) {
+					return i;
+				}
+			}
+			return -1;
+		}
+		known.forEach(function(font, i) {
+			var option = create('option', '', font.name);
+			option.value = i;
+			select.appendChild(option);
+		});
+		if (current() < 0) {
+			own = { file: file.value, url: url.value, name: (file.value || url.value) + ' (' + label('ui', 'fontmissing') + ')' };
+			known.push(own);
+			var option = create('option', '', own.name);
+			option.value = known.length - 1;
+			select.appendChild(option);
+		}
+		// The file name only shows to enter one that isn't in the list.
+		var custom = create('option', '', label('ui', 'custom'));
+		custom.value = 'custom';
+		select.appendChild(custom);
+		var fileRow = container.querySelector('tr[data-property=fontfile]');
+		fileRow.classList.add('cchHidden');
+		select.value = current();
+		select.addEventListener('change', function() {
+			var font = known[select.value];
+			fileRow.classList.toggle('cchHidden', !!font);
+			if (!font) {
+				file.focus();
+			}
+			if (font && (file.value !== font.file || url.value !== font.url)) {
+				file.value = font.file;
+				url.value = font.url;
+				if (fillStyleUrl && font.source) {
+					styleUrl.value = font.source;
+					changed(styleUrl);
+				}
+				changed(file);
+			}
+		});
+		file.addEventListener('input', function() {
+			if (!/^http/.test(url.value)) {
+				url.value = '';
+			}
+		});
+		if (!/^http/.test(url.value)) {
+			container.querySelector('tr[data-property=fonturl]').classList.add('cchHidden');
+		}
+		return row;
+	}
+
+	function setupFields() {
+		var rows = Array.prototype.slice.call(container.querySelectorAll('tr.cchItemRow'));
+		if (!rows.length || !field('itemtype')) {
+			return;
+		}
+		if (field('fontfile') && field('fonturl')) {
+			rows.push(fontRow());
+		}
+		var type = field('itemtype').value;
+		var tables = {};
+		function rank(row) {
+			var index = FIELD_ORDER.indexOf(row.getAttribute('data-property'));
+			return index < 0 ? FIELD_ORDER.length : index;
+		}
+		rows = rows.map(function(row, i) {
+			return [rank(row), i, row];
+		}).sort(function(a, b) {
+			return a[0] - b[0] || a[1] - b[1];
+		}).map(function(entry) {
+			return entry[2];
+		});
+		GROUP_ORDER.forEach(function(id) {
+			var members = rows.filter(function(row) {
+				return matchGroup(FIELD_GROUPS, row.getAttribute('data-property')) === id;
+			});
+			if (!members.length) {
+				return;
+			}
+			var details = create('details');
+			details.open = id !== 'advanced';
+			details.appendChild(create('summary', '', label('group', id)));
+			var table = create('table');
+			var body = create('tbody');
+			table.appendChild(body);
+			members.forEach(function(row) {
+				body.appendChild(row);
+			});
+			details.appendChild(table);
+			container.appendChild(details);
+		});
+
+		rows.forEach(function(row) {
+			var name = row.getAttribute('data-property');
+			var cell = row.cells[1];
+			var text = row.cells[0].querySelector('label') || row.cells[0];
+			var el = field(name);
+			text.textContent = label('prop', name);
+			text.title = name;
+			if (!el) {
+				return;
+			}
+			if (/color$/.test(name)) {
+				colorPalette(name, cell);
+			} else if (name === 'align') {
+				alignButtons(cell, type);
+			} else if (name === 'itemtype') {
+				groupTypes(el);
+				el.addEventListener('change', changeType);
+			} else if (el.tagName === 'SELECT' && el.options.length === 2 && el.querySelector('option[value=true]') && el.querySelector('option[value=false]')) {
+				checkbox(name, cell);
+			} else if (el.tagName === 'INPUT') {
+				if (/^(posx|posy|width|height|size|order|margin|fontsize|shadowx|shadowy)$/.test(name) && /^-?\d*$/.test(el.value)) {
+					el.type = 'number';
+					el.style.width = '6em';
+				}
+				if (/^(width|height)$/.test(name)) {
+					el.placeholder = label('ui', 'auto');
+				} else if (/^shadow[xy]$/.test(name)) {
+					el.placeholder = '2';
+				} else if (name === 'order') {
+					// The layer the applet uses when none is entered.
+					el.placeholder = /^cover/.test(type) ? '2' : '4';
+				}
+				choice(name, cell);
+			}
+		});
+	}
+
+	// Readable names in the list of items, with an explicit first choice.
+	function setupPicker() {
+		if (!picker) {
+			return;
+		}
+		Array.prototype.forEach.call(picker.options, function(option) {
+			var match = option.text.match(/^Item #(\d+) \(([^)]*)\)(?:: ?([\s\S]*))?$/);
+			if (match) {
+				// Weather items start with the forecast period, which says little here.
+				var info = /^sdt(text|icon|weather)/.test(match[2]) ? (match[3] || '').replace(/^(-?\d|d\d+):?/, '') : match[3];
+				option.text = match[1] + '. ' + label('type', match[2]) + (info ? ': ' + info.trim() : '');
+			} else if (option.id === 'new' || option.text === 'New item...') {
+				option.text = '+ ' + label('ui', 'newitem');
+			} else if (option.id === '0') {
+				option.text = label('ui', 'chooseitem');
+			}
+		});
+	}
+
+	setupPicker();
+	setupFields();
+})();
+</script>

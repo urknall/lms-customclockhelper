@@ -31,8 +31,10 @@ use Slim::Utils::Strings qw(string);
 
 use LWP::UserAgent;
 use JSON::XS;
+use Storable qw(dclone);
 use Data::Dumper;
 
+use Plugins::CustomClockHelper::Fonts;
 use Plugins::CustomClockHelper::StyleSettings;
 use Plugins::CustomClockHelper::ImportStyle;
 use Plugins::CustomClockHelper::Settings;
@@ -57,6 +59,14 @@ my $refreshCustomItems = undef;
 my $customItemProviders = {};
 my $refreshGeneration = 0;
 my $customItemRefreshTimeout = 60;
+
+# The online style catalog (~280 KB) is fetched synchronously, and getStyles()
+# runs several times per style edit and on every 'customclock styles' query.
+# Keep the last result for a while so LMS doesn't block on the network each time.
+# Always hand out copies: saveHandler() edits the items of a style in place.
+my $onlineStylesCache = undef;   # { time => epoch, ok => 0|1, styles => {key => style} }
+my $onlineStylesCacheTTL = 3600; # successful fetch
+my $onlineStylesRetryTTL = 300;  # failed fetch, before trying again
 
 $prefs->migrate(2, sub {
 	$prefs->set('customitemsstartuprefreshinterval', 60);
@@ -334,6 +344,7 @@ sub updateTitleFormats {
 sub webPages {
 	my %pages = (
 		"CustomClockHelper/export\.(?:htm|xml|binfile)" => \&exportJSON,
+		"CustomClockHelper/font\.binfile" => \&exportFont,
 	);
 	for my $page (keys %pages) {
 		if(UNIVERSAL::can("Slim::Web::Pages","addPageFunction")) {
@@ -342,6 +353,21 @@ sub webPages {
 			Slim::Web::HTTP::addPageFunction($page, $pages{$page});
 		}
 	}
+}
+
+# A font of the user's own styles, for the preview on the settings page.
+sub exportFont {
+	my ($client, $params, $prepareResponseForSending, $httpClient, $response) = @_;
+	my $data = Plugins::CustomClockHelper::Fonts::getFontData($params->{'url'}, $params->{'file'});
+	if(!defined($data)) {
+		$response->code(404);
+		$response->header("Content-Type","text/plain; charset=utf-8");
+		my $message = "Requested font was not found.";
+		return \$message;
+	}
+	$response->header("Content-Type","font/ttf");
+	$response->header("Cache-Control","max-age=3600");
+	return \$data;
 }
 
 sub exportJSON {
@@ -446,43 +472,59 @@ sub getStyles {
 	# snapshot is actually authoritative for online styles.
 	my $onlineOk = 1;
 	if(!$localOnly) {
-		$onlineOk = 0;
-		# Short explicit timeout: this runs inline in the request-handling
-		# path, and LWP's default (180s) would let a slow/unreachable
-		# remote catalog server stall LMS web/CLI requests.
-		my $http = LWP::UserAgent->new(timeout => 5);
-		my $response = $http->get("http://lms.hashsum.org/clockstyles8.json");
-		if($response->is_success) {
-			my $jsonStyles = $response->content;
-			eval {
-				my $decodedStyles = JSON::XS::decode_json($jsonStyles);
-				if(ref($decodedStyles) eq 'HASH' && ref($decodedStyles->{'data'}) eq 'HASH' && ref($decodedStyles->{'data'}->{'item_loop'}) eq 'ARRAY') {
-					my $stylesArray = $decodedStyles->{'data'}->{'item_loop'};
-					my $allValid = 1;
-					for my $item (@$stylesArray) {
-						my $key = getStyleKey($item);
-						if(defined($key)) {
-							$styles->{$key} = $item;
-						}else {
-							$log->warn("Ignoring invalid online style");
-							$allValid = 0;
-						}
-					}
-					if($allValid) {
-						$log->debug("Got online styles");
-						$onlineOk = 1;
-					}else {
-						$log->error("Online style catalog contained invalid entries; treating snapshot as non-authoritative for deletions");
-					}
-				}else {
-					$log->error("Online style catalog has an unexpected structure; treating snapshot as non-authoritative for deletions");
-				}
-			};
-			if ($@) {
-				$log->error("Failed parse online styles:\n$@\n");
-			}
+		my $now = time();
+		if(defined($onlineStylesCache) && $now - $onlineStylesCache->{'time'} < ($onlineStylesCache->{'ok'} ? $onlineStylesCacheTTL : $onlineStylesRetryTTL)) {
+			$log->debug("Using cached online styles");
+			$styles = dclone($onlineStylesCache->{'styles'});
+			$onlineOk = $onlineStylesCache->{'ok'};
 		}else {
-			$log->error("Unable to get online styles");
+			$onlineOk = 0;
+			# Short explicit timeout: this runs inline in the request-handling
+			# path, and LWP's default (180s) would let a slow/unreachable
+			# remote catalog server stall LMS web/CLI requests.
+			my $http = LWP::UserAgent->new(timeout => 5);
+			my $response = $http->get("http://lms.hashsum.org/clockstyles8.json");
+			if($response->is_success) {
+				my $jsonStyles = $response->content;
+				eval {
+					my $decodedStyles = JSON::XS::decode_json($jsonStyles);
+					if(ref($decodedStyles) eq 'HASH' && ref($decodedStyles->{'data'}) eq 'HASH' && ref($decodedStyles->{'data'}->{'item_loop'}) eq 'ARRAY') {
+						my $stylesArray = $decodedStyles->{'data'}->{'item_loop'};
+						my $allValid = 1;
+						for my $item (@$stylesArray) {
+							my $key = getStyleKey($item);
+							if(defined($key)) {
+								$styles->{$key} = $item;
+							}else {
+								$log->warn("Ignoring invalid online style");
+								$allValid = 0;
+							}
+						}
+						if($allValid) {
+							$log->debug("Got online styles");
+							$onlineOk = 1;
+						}else {
+							$log->error("Online style catalog contained invalid entries; treating snapshot as non-authoritative for deletions");
+						}
+					}else {
+						$log->error("Online style catalog has an unexpected structure; treating snapshot as non-authoritative for deletions");
+					}
+				};
+				if ($@) {
+					$log->error("Failed parse online styles:\n$@\n");
+				}
+			}else {
+				$log->error("Unable to get online styles");
+			}
+			if($onlineOk || !defined($onlineStylesCache)) {
+				$onlineStylesCache = { 'time' => $now, 'ok' => $onlineOk, 'styles' => dclone($styles) };
+			}else {
+				# Keep serving the last good catalog, but retry sooner.
+				$log->warn("Using last known online styles");
+				$styles = dclone($onlineStylesCache->{'styles'});
+				$onlineStylesCache->{'time'} = $now - $onlineStylesCacheTTL + $onlineStylesRetryTTL;
+				$onlineOk = $onlineStylesCache->{'ok'};
+			}
 		}
 	}
 	my $localStyles = $prefs->get("styles");
@@ -518,7 +560,62 @@ sub getStyles {
 # renamed LOCAL style even when the online catalog snapshot is incomplete.
 sub _withStyleId {
 	my ($key, $style, $isLocal) = @_;
-	return { %$style, styleid => $key, source => ($isLocal ? 'local' : 'online') };
+	my $result = { %$style, items => _expandShadows(Plugins::CustomClockHelper::Fonts::expandItems($style)), styleid => $key, source => ($isLocal ? 'local' : 'online') };
+	delete $result->{'fonturl'};
+	return $result;
+}
+
+# The applet can't draw shadows, so a text with a shadow colour is sent as two
+# items: the same text in the shadow colour, slightly moved, followed by the
+# text itself.
+sub _expandShadows {
+	my $items = shift;
+
+	my $hasShadow = sub {
+		my $item = shift;
+		return $item->{'itemtype'} =~ /text$/ && defined($item->{'shadowcolor'}) && !ref($item->{'shadowcolor'}) && $item->{'shadowcolor'} ne '';
+	};
+	return $items if ref($items) ne 'ARRAY' || !grep { $hasShadow->($_) } @$items;
+
+	my $number = sub {
+		my ($value, $default) = @_;
+		return defined($value) && !ref($value) && $value =~ /^\s*(-?\d+(?:\.\d+)?)\s*$/ ? $1 : $default;
+	};
+	my @result = ();
+	my %groupSize = ();
+	for my $original (@$items) {
+		my $item = { %$original };
+		# Items in a visibility group take turns unless they have the same
+		# order. The applet derives a missing order from the position in the
+		# group, so set it before adding items to keep text and shadow together.
+		if(defined($item->{'visibilitygroup'}) && $item->{'visibilitygroup'} ne '') {
+			my $position = ++$groupSize{$item->{'visibilitygroup'}};
+			$item->{'visibilityorder'} = $number->($item->{'visibilityorder'}, 100 + $position);
+		}
+		if($hasShadow->($item)) {
+			my $x = $number->($item->{'shadowx'}, 2);
+			my $y = $number->($item->{'shadowy'}, 2);
+			my $shadow = { %$item, 'color' => $item->{'shadowcolor'} };
+			my $align = $item->{'align'} || 'center';
+			my $fillsWidth = !defined($number->($item->{'width'}));
+			# Without a width the item runs to the edge of the screen, so moving
+			# its left side moves centered text half as far and right aligned
+			# text not at all.
+			if($fillsWidth && $align =~ /right$/) {
+				$shadow->{'margin'} = $number->($item->{'margin'}, 10) - $x;
+			}elsif($fillsWidth && $align !~ /left$/) {
+				$shadow->{'posx'} = $number->($item->{'posx'}, 0) + 2 * $x;
+			}else {
+				$shadow->{'posx'} = $number->($item->{'posx'}, 0) + $x;
+			}
+			$shadow->{'posy'} = $number->($item->{'posy'}, 0) + $y;
+			delete @$shadow{qw(shadowcolor shadowx shadowy)};
+			push @result, $shadow;
+		}
+		delete @$item{qw(shadowcolor shadowx shadowy)};
+		push @result, $item;
+	}
+	return \@result;
 }
 
 sub getStyle {

@@ -1,14 +1,27 @@
 [% WRAPPER settingGroup title="SETUP_PLUGIN_CUSTOMCLOCKHELPER_GROUP" desc="" %]
 	<div class="prefDesc">[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_GROUP_DESC" | string %]<!--[% IF licensemanager and licensed %]<br><br><b><a href="[% webroot %]plugins/LicenseManagerPlugin/settings/basic.html">[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_DONATE_LINK" | string %]</a></b>[% ELSIF licensemanager and !licensed %]<br><br><b><a href="[% webroot %]plugins/LicenseManagerPlugin/settings/basic.html">[% "PLUGIN_CUSTOMCLOCKHELPER_LICENSE_REQUIRED" | string %]</a></b>[% END %]--></div>
 [% END %]
-[% IF subpages.size>1 %]
+[% IF subpages.size>1 || subpageactions.size %]
 [% WRAPPER settingGroup title="SETUP_PLUGIN_CUSTOMCLOCKHELPER_SECTION" desc="SETUP_PLUGIN_CUSTOMCLOCKHELPER_SECTION_DESC" %]
-	<select class="stdedit" name="subpage" id="subpage" onchange="location.href=options[selectedIndex].value">
-		[% FOREACH option = subpages.keys.sort %]
-	
-			<option [% IF subpage == option %]selected[% END %] value="[% subpages.$option %]">[% option | getstring %]</option>
+	<select class="stdedit" name="subpage" id="subpage" onchange="if(options[selectedIndex].value) location.href=options[selectedIndex].value">
+		[%# New, import and the various settings are buttons, so on their pages no entry of the list is active. %]
+		[% IF subpageaction %]<option value="" selected>[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_CHOOSESTYLE" | string | html %]</option>[% END %]
+		[% FOREACH group = subpagegroups %]
+			[% IF group.id != 'general' %]<optgroup label="[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_STYLEGROUP_$group.id" | upper | string | html %]">[% END %]
+			[% FOREACH option = group.names %]
+				<option [% IF subpage == option %]selected[% END %] value="[% webroot %]settings/server/[% subpages.$option %]">[% option | getstring %]</option>
+			[%- END -%]
+			[% IF group.id != 'general' %]</optgroup>[% END %]
 		[%- END -%]
 	</select>
+	<div id="cchActions" style="margin-top:8px;">
+		[%- FOREACH action = subpageactions %]
+		<input type="button" value="[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_ACTION_$action.id" | upper | string | html %]" [% IF subpageaction == action.id %]disabled[% END %] onclick="location.href='[% webroot %]settings/server/[% action.page | html %]'">
+		[%- END %]
+		[%- IF pluginCustomClockHelperStyle %]
+		<input type="button" value="[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_ACTION_EXPORT" | string | html %]" onclick="window.open('[% webroot %]plugins/CustomClockHelper/export.binfile?style=[% pluginCustomClockHelperStyle | uri | replace("'", '%27') %]')">
+		[%- END %]
+	</div>
 [% END %]
 <br>
 [% END %]

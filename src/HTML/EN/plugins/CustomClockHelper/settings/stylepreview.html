@@ -1,0 +1,545 @@
+[%# Live preview of a clock style, drawn approximately the way the Custom Clock applet lays it out.
+    With pluginCustomClockHelperGallery it shows several styles, each linking to its settings. %]
+[% IF pluginCustomClockHelperGallery %]
+<div id="cchGallery" style="margin-bottom:1em;">
+	<div style="margin-bottom:4px;"><b>[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_PREVIEW" | string %]</b> touch (480x272)</div>
+	<div style="display:flex;flex-wrap:wrap;gap:1em;">
+	[%- FOREACH entry = pluginCustomClockHelperGallery %]
+		<a href="[% webroot %]settings/server/[% entry.page | html %]" style="max-width:100%;text-decoration:none;color:inherit;">
+			<canvas class="cchGalleryCanvas" width="480" height="272" style="display:block;border:1px solid #888;max-width:100%;background:#000;"></canvas>
+			[% entry.name | html %]
+		</a>
+	[%- END %]
+	</div>
+	<div class="prefDesc" style="font-size:smaller;">[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_GALLERY_DESC" | string %]</div>
+</div>
+[% ELSE %]
+<div id="cchPreview" style="margin-bottom:1em;">
+	<div style="margin-bottom:4px;">
+		<b>[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_PREVIEW" | string %]</b>
+		<select id="cchPreviewModel"></select>
+		<label><input type="checkbox" id="cchPreviewBoxes" checked>[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_PREVIEW_BOXES" | string %]</label>
+	</div>
+	<canvas id="cchPreviewCanvas" tabindex="0" width="480" height="272" style="border:1px solid #888;cursor:crosshair;background:#000;"></canvas>
+	<div id="cchPreviewPos" style="font-family:monospace;height:1.4em;line-height:1.4em;overflow:hidden;"></div>
+	<div class="prefDesc" style="font-size:smaller;max-width:480px;">[% IF pluginCustomClockHelperStyle %][% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_PREVIEW_DESC" | string %][% ELSE %][% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_PREVIEW_NEW_DESC" | string %][% END %]</div>
+</div>
+[% END %]
+<script type="text/javascript">
+(function() {
+function preview(canvas, style) {
+	var currentItemNo = parseInt('[% pluginCustomClockHelperStyleItemNo | html %]', 10) || 0;
+	var itemUrl = '[% webroot %]settings/server/plugins/CustomClockHelper/settings/stylesettings.html?style=[% pluginCustomClockHelperStyle | uri %]&pluginCustomClockHelperStyleItemNo=';
+	var jsonUrl = '[% webroot %]jsonrpc.js';
+	var fontUrl = '[% webroot %]plugins/CustomClockHelper/font.binfile';
+	if (!style || !canvas) {
+		return;
+	}
+
+	var SIZES = {
+		touch: [480, 272],
+		radio: [320, 240],
+		controller: [240, 320],
+		jivelite800x480: [800, 480],
+		jivelite720x1280: [720, 1280]
+	};
+	var COLORS = {
+		white: '#ffffff', lightgray: '#cccccc', gray: '#888888', darkgray: '#444444', black: '#000000',
+		lightred: '#ff0000', red: '#cc0000', darkred: '#880000',
+		lightyellow: '#ffff00', yellow: '#cccc00', darkyellow: '#888800',
+		lightblue: '#0000ff', blue: '#0000cc', darkblue: '#000088',
+		lightgreen: '#00ff00', green: '#00cc00', darkgreen: '#008800'
+	};
+
+	var ctx = canvas.getContext('2d');
+	var modelSelect = document.getElementById('cchPreviewModel');
+	var boxesCheckbox = document.getElementById('cchPreviewBoxes');
+	var posLabel = document.getElementById('cchPreviewPos');
+	var boxes = [];
+	var sdtCache = {};
+	var playerId = null;
+	var playerLookup = null;
+	var dragging = false;
+	var changed = /[?&]itemtypechange=1/.test(location.search);
+	var backgroundImage = null;
+
+	// Every model can be previewed; the first one of the style is shown first.
+	var styleModels = (style.models || []).filter(function(id) {
+		return SIZES[id];
+	});
+	if (modelSelect) {
+		Object.keys(SIZES).forEach(function(id) {
+			var option = document.createElement('option');
+			option.value = id;
+			option.text = id + ' (' + SIZES[id][0] + 'x' + SIZES[id][1] + ')';
+			modelSelect.appendChild(option);
+		});
+		modelSelect.value = styleModels[0] || 'touch';
+	}
+
+	function loadBackground(url) {
+		backgroundImage = null;
+		// A path is a file on the device itself. The preview takes the same
+		// wallpaper from the source of the device's software.
+		var wallpaper = /^applets\/SetupWallpaper\/wallpaper\/(fab4_\w+\.png)$/.exec(url || '');
+		if (wallpaper) {
+			url = 'https://raw.githubusercontent.com/LMS-Community/squeezeplay/public/7.8/src/squeezeplay_fab4/share/applets/SetupWallpaper/wallpaper/' + wallpaper[1];
+		}
+		if (/^https?:/.test(url || '')) {
+			backgroundImage = new Image();
+			backgroundImage.onload = draw;
+			backgroundImage.src = url;
+		}
+	}
+	loadBackground(style.background);
+
+	// The gallery has no model selection, it shows the Touch.
+	function model() {
+		return modelSelect ? modelSelect.value : 'touch';
+	}
+
+	function num(value, def) {
+		var n = parseFloat(value);
+		return isNaN(n) ? def : n;
+	}
+
+	function str(value, def) {
+		return (value === undefined || value === null || value === '') ? def : String(value);
+	}
+
+	function color(value) {
+		value = str(value, '');
+		if (COLORS[value.toLowerCase()]) {
+			return COLORS[value.toLowerCase()];
+		}
+		var hex = value.match(/^(?:0x)?([0-9a-f]{6})([0-9a-f]{2})?$/i);
+		if (hex) {
+			var alpha = hex[2] ? parseInt(hex[2], 16) / 255 : 1;
+			var rgb = parseInt(hex[1], 16);
+			return 'rgba(' + (rgb >> 16) + ',' + ((rgb >> 8) & 255) + ',' + (rgb & 255) + ',' + alpha + ')';
+		}
+		return '#cccccc';
+	}
+
+	// The current item's values come from the form, so edits show before saving.
+	function formItem() {
+		var item = {};
+		var form = document.settingsForm || document.forms[0];
+		if (!form) {
+			return item;
+		}
+		for (var i = 0; i < form.elements.length; i++) {
+			var el = form.elements[i];
+			var match = el.name && el.name.match(/^itemproperty_(.+)$/);
+			if (match) {
+				item[match[1]] = el.value;
+			}
+		}
+		return item;
+	}
+
+	function items() {
+		var list = [];
+		var styleItems = style.items || [];
+		for (var i = 0; i < styleItems.length; i++) {
+			list.push({ no: i + 1, item: styleItems[i] });
+		}
+		if (currentItemNo > 0) {
+			var edited = formItem();
+			if (currentItemNo <= list.length) {
+				list[currentItemNo - 1].item = edited;
+			} else {
+				list.push({ no: currentItemNo, item: edited });
+			}
+		}
+		return list;
+	}
+
+	function pad(n) {
+		return (n < 10 ? '0' : '') + n;
+	}
+
+	function formatTime(format) {
+		var d = new Date();
+		var lang = navigator.language || 'en';
+		var hours12 = d.getHours() % 12 || 12;
+		var codes = {
+			'H1': String(d.getHours()), 'I1': String(hours12), 'm1': String(d.getMonth() + 1), 'd1': String(d.getDate()),
+			'H': pad(d.getHours()), 'I': pad(hours12), 'M': pad(d.getMinutes()), 'S': pad(d.getSeconds()),
+			'p': d.getHours() < 12 ? 'AM' : 'PM',
+			'd': pad(d.getDate()), 'e': String(d.getDate()), 'm': pad(d.getMonth() + 1),
+			'y': pad(d.getFullYear() % 100), 'Y': String(d.getFullYear()),
+			'A': d.toLocaleDateString(lang, { weekday: 'long' }), 'a': d.toLocaleDateString(lang, { weekday: 'short' }),
+			'B': d.toLocaleDateString(lang, { month: 'long' }), 'b': d.toLocaleDateString(lang, { month: 'short' }),
+			'%': '%'
+		};
+		return str(format, '').replace(/%(H1|I1|m1|d1|[HIMSpdemyYAaBb%])/g, function(all, code) {
+			return codes[code];
+		});
+	}
+
+	function findPlayer(callback) {
+		if (playerId !== null) {
+			callback(playerId);
+			return;
+		}
+		if (playerLookup) {
+			playerLookup.push(callback);
+			return;
+		}
+		playerLookup = [callback];
+		rpc('', ['players', 0, 1], function(result) {
+			var players = result && result.players_loop;
+			playerId = (players && players.length) ? players[0].playerid : '';
+			var waiting = playerLookup;
+			playerLookup = null;
+			for (var i = 0; i < waiting.length; i++) {
+				waiting[i](playerId);
+			}
+		});
+	}
+
+	function rpc(player, command, callback) {
+		var xhr = new XMLHttpRequest();
+		xhr.open('POST', jsonUrl, true);
+		xhr.setRequestHeader('Content-Type', 'application/json');
+		xhr.onreadystatechange = function() {
+			if (xhr.readyState === 4) {
+				var result = null;
+				try {
+					result = JSON.parse(xhr.responseText).result;
+				} catch (e) {
+					result = null;
+				}
+				callback(result);
+			}
+		};
+		xhr.send(JSON.stringify({ id: 1, method: 'slim.request', params: [player, command] }));
+	}
+
+	// SuperDateTime texts are fetched from the server, the way the applet does it.
+	function sdtText(format, period) {
+		var key = period + '\n' + format;
+		var cached = sdtCache[key] = sdtCache[key] || { text: format, time: 0 };
+		// Refresh now and then: right after a server start there is no weather yet.
+		if (Date.now() - cached.time > 30000) {
+			cached.time = Date.now();
+			findPlayer(function(player) {
+				rpc(player, ['sdtMacroString', 'format:' + format, 'period:' + period], function(result) {
+					if (result && result.macroString !== undefined) {
+						cached.text = String(result.macroString);
+						draw();
+					}
+				});
+			});
+		}
+		return cached.text;
+	}
+
+	function itemText(item) {
+		var type = str(item.itemtype, 'timetext');
+		if (/timetext$/.test(type)) {
+			return formatTime(item.text);
+		}
+		if (/^sdt/.test(type) && item.sdtformat !== undefined && /text$/.test(type)) {
+			return sdtText(str(item.sdtformat, ''), str(item.period, '-1'));
+		}
+		return str(item.text, str(item.sdtformat, str(item.format, type)));
+	}
+
+	// Fonts of the user's own styles come from the server; others are drawn in
+	// a similar font.
+	var families = {};
+	function canvasFont(item, fontSize) {
+		var fallback = 'FreeSans, Arial, Helvetica, sans-serif';
+		var url = str(item.fonturl, '');
+		var file = str(item.fontfile, url.replace(/^.*\//, ''));
+		if (!url && file) {
+			url = str(style.fonturl, '');
+			if (!url) {
+				file = '';
+			}
+		}
+		if (/^http/.test(url) && window.FontFace) {
+			var key = url + '\n' + file;
+			if (!families[key]) {
+				var family = families[key] = { name: 'cchFont' + Object.keys(families).length, loaded: false };
+				new FontFace(family.name, 'url("' + fontUrl + '?url=' + encodeURIComponent(url) + '&file=' + encodeURIComponent(file) + '")').load().then(function(face) {
+					document.fonts.add(face);
+					family.loaded = true;
+					draw();
+				}, function() {});
+			}
+			if (families[key].loaded) {
+				return fontSize + 'px ' + families[key].name + ', ' + fallback;
+			}
+		}
+		return (/bold/i.test(file) ? 'bold ' : '') + fontSize + 'px ' + fallback;
+	}
+
+	function drawText(item, W) {
+		var x = num(item.posx, 0);
+		var y = num(item.posy, 0);
+		var fontSize = num(item.fontsize, 20);
+		var height = num(item.height, fontSize + (str(item.animate, 'true') === 'true' ? Math.ceil(fontSize / 5) : 0));
+		var width = num(item.width, W - x);
+		var margin = num(item.margin, 10);
+		var align = str(item.align, 'center').replace(/^(top|bottom)-/, '').replace(/^(top|bottom)$/, 'center');
+		ctx.font = canvasFont(item, fontSize);
+		ctx.fillStyle = color(item.color);
+		ctx.textBaseline = 'middle';
+		var tx = x + margin;
+		if (align === 'center') {
+			ctx.textAlign = 'center';
+			tx = x + width / 2;
+		} else if (align === 'right') {
+			ctx.textAlign = 'right';
+			tx = x + width - margin;
+		} else {
+			ctx.textAlign = 'left';
+		}
+		if (str(item.shadowcolor, '')) {
+			var dx = num(item.shadowx, 2), dy = num(item.shadowy, 2);
+			ctx.save();
+			ctx.beginPath();
+			ctx.rect(x + margin + dx, y + dy, Math.max(width - 2 * margin, 0), height);
+			ctx.clip();
+			ctx.fillStyle = color(item.shadowcolor);
+			ctx.fillText(itemText(item), tx + dx, y + dy + height / 2);
+			ctx.restore();
+		}
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(x + margin, y, Math.max(width - 2 * margin, 0), height);
+		ctx.clip();
+		ctx.fillText(itemText(item), tx, y + height / 2);
+		ctx.restore();
+		var textWidth = Math.min(ctx.measureText(itemText(item)).width, Math.max(width - 2 * margin, 0));
+		var left = align === 'center' ? tx - textWidth / 2 : (align === 'right' ? tx - textWidth : tx);
+		return { box: [x, y, width, height], hit: [left, y, textWidth, height] };
+	}
+
+	function drawIcon(item, coverSize) {
+		var x = num(item.posx, 0);
+		var y = num(item.posy, 0);
+		var w = num(item.width, num(item.size, coverSize));
+		var h = num(item.height, num(item.size, coverSize));
+		ctx.save();
+		ctx.fillStyle = 'rgba(128,128,128,0.25)';
+		ctx.fillRect(x, y, w, h);
+		ctx.strokeStyle = '#aaaaaa';
+		ctx.setLineDash([3, 3]);
+		ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+		ctx.fillStyle = '#dddddd';
+		ctx.font = '10px sans-serif';
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.fillText(str(item.logotype, str(item.itemtype, 'icon')), x + w / 2, y + h / 2, w);
+		ctx.restore();
+		return { box: [x, y, w, h], hit: [x, y, w, h] };
+	}
+
+	function draw() {
+		var size = SIZES[model()] || SIZES.touch;
+		var W = size[0], H = size[1];
+		if (canvas.width !== W || canvas.height !== H) {
+			canvas.width = W;
+			canvas.height = H;
+		}
+		ctx.setLineDash([]);
+		var backgroundType = str(style.backgroundtype, 'black');
+		ctx.fillStyle = COLORS[backgroundType] ? COLORS[backgroundType] : '#000000';
+		ctx.fillRect(0, 0, W, H);
+		if (backgroundImage && backgroundImage.complete && backgroundImage.naturalWidth) {
+			ctx.drawImage(backgroundImage, 0, 0, W, H);
+		}
+
+		var list = items();
+		list.sort(function(a, b) {
+			var oa = num(a.item.order, /^cover/.test(str(a.item.itemtype, '')) ? 2 : 4);
+			var ob = num(b.item.order, /^cover/.test(str(b.item.itemtype, '')) ? 2 : 4);
+			return oa !== ob ? oa - ob : a.no - b.no;
+		});
+		var coverSize = { controller: 240, radio: 240, touch: 272, jivelite800x480: 480, jivelite720x1280: 720 }[model()] || 272;
+		boxes = [];
+		for (var i = 0; i < list.length; i++) {
+			var item = list[i].item;
+			var type = str(item.itemtype, 'timetext');
+			var box = null;
+			if (/text$/.test(type)) {
+				box = drawText(item, W);
+			} else if (/(icon|image|meter)$/.test(type) || /^cover/.test(type)) {
+				box = drawIcon(item, /^cover/.test(type) ? coverSize : 64);
+			}
+			if (box) {
+				boxes.push({ no: list[i].no, box: box.box, hit: box.hit });
+			}
+		}
+		for (var j = 0; j < boxes.length; j++) {
+			var b = boxes[j].box;
+			var current = boxes[j].no === currentItemNo;
+			if (current || (boxesCheckbox && boxesCheckbox.checked)) {
+				ctx.save();
+				ctx.setLineDash(current ? [] : [2, 3]);
+				ctx.lineWidth = current ? 2 : 1;
+				ctx.strokeStyle = current ? '#ff00ff' : 'rgba(0,200,255,0.6)';
+				ctx.strokeRect(b[0] + 0.5, b[1] + 0.5, b[2] - 1, b[3] - 1);
+				ctx.restore();
+			}
+		}
+	}
+
+	setInterval(draw, 1000);
+	draw();
+	if (!modelSelect) {
+		return;
+	}
+
+	function canvasPoint(event) {
+		var rect = canvas.getBoundingClientRect();
+		return {
+			x: Math.round((event.clientX - rect.left) * canvas.width / rect.width),
+			y: Math.round((event.clientY - rect.top) * canvas.height / rect.height)
+		};
+	}
+
+	function inside(point, b) {
+		return point.x >= b[0] && point.x < b[0] + b[2] && point.y >= b[1] && point.y < b[1] + b[3];
+	}
+
+	// The item being edited wins, so it can be dragged when items overlap
+	// (such as a text and its shadow). It can be grabbed anywhere in its box
+	// where there is no other item, also when its text is empty.
+	function hit(point) {
+		var found = 0;
+		var inCurrentBox = false;
+		for (var i = boxes.length - 1; i >= 0; i--) {
+			var isCurrent = boxes[i].no === currentItemNo;
+			inCurrentBox = inCurrentBox || (isCurrent && inside(point, boxes[i].box));
+			if (inside(point, boxes[i].hit)) {
+				if (isCurrent) {
+					return currentItemNo;
+				}
+				found = found || boxes[i].no;
+			}
+		}
+		return found || (inCurrentBox ? currentItemNo : 0);
+	}
+
+	function setPosition(x, y) {
+		var form = document.settingsForm || document.forms[0];
+		if (form && form.itemproperty_posx && form.itemproperty_posy) {
+			form.itemproperty_posx.value = Math.max(0, x);
+			form.itemproperty_posy.value = Math.max(0, y);
+			changed = true;
+			draw();
+		}
+	}
+
+	// A hand shows that the item being edited can be dragged, a pointer that
+	// clicking opens another item.
+	function updateCursor(point) {
+		var target = dragging ? currentItemNo : hit(point);
+		canvas.style.cursor = dragging ? 'grabbing'
+			: !target ? (currentItemNo > 0 ? 'crosshair' : 'default')
+			: target === currentItemNo ? 'grab' : 'pointer';
+	}
+
+	var dragOffset = null;
+	canvas.addEventListener('mousedown', function(event) {
+		var point = canvasPoint(event);
+		var target = hit(point);
+		if (target && target !== currentItemNo) {
+			// Clicking another item opens it for editing.
+			if (!changed || confirm('[% "SETUP_PLUGIN_CUSTOMCLOCKHELPER_PREVIEW_UNSAVED" | string | replace("'", "\\'") %]')) {
+				location.href = itemUrl + target;
+			}
+			return;
+		}
+		if (currentItemNo > 0) {
+			var current = formItem();
+			var x = num(current.posx, 0), y = num(current.posy, 0);
+			dragOffset = target === currentItemNo ? { x: point.x - x, y: point.y - y } : { x: 0, y: 0 };
+			dragging = true;
+			canvas.focus();
+			setPosition(point.x - dragOffset.x, point.y - dragOffset.y);
+			updateCursor(point);
+			event.preventDefault();
+		}
+	});
+	canvas.addEventListener('mousemove', function(event) {
+		var point = canvasPoint(event);
+		posLabel.textContent = 'x=' + point.x + ' y=' + point.y;
+		if (dragging) {
+			setPosition(point.x - dragOffset.x, point.y - dragOffset.y);
+		}
+		updateCursor(point);
+	});
+	// Arrow keys nudge the item being edited by 1 pixel, with Shift by 10.
+	canvas.addEventListener('keydown', function(event) {
+		var step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+		if (step && currentItemNo > 0) {
+			var current = formItem();
+			var size = event.shiftKey ? 10 : 1;
+			setPosition(num(current.posx, 0) + step[0] * size, num(current.posy, 0) + step[1] * size);
+			event.preventDefault();
+		}
+	});
+	window.addEventListener('mouseup', function(event) {
+		dragging = false;
+		updateCursor(canvasPoint(event));
+	});
+	canvas.addEventListener('mouseleave', function() {
+		posLabel.textContent = '';
+	});
+
+	var form = document.settingsForm || document.forms[0];
+	if (form) {
+		var formChanged = function(event) {
+			if (event.target.name && /^(combobox_)?itemproperty_/.test(event.target.name)) {
+				changed = true;
+			}
+			// The preview follows the general settings too.
+			var name = event.target.name || '';
+			var model = name.match(/^property_models_(.+)$/);
+			if (model && SIZES[model[1]]) {
+				var checked = Object.keys(SIZES).filter(function(id) {
+					var box = form.elements['property_models_' + id];
+					return box && box.checked;
+				});
+				modelSelect.value = event.target.checked ? model[1] : (checked[0] || 'touch');
+				modelSelect.dispatchEvent(new Event('change'));
+			} else if (name === 'property_backgroundtype') {
+				style.backgroundtype = event.target.value;
+			} else if (name === 'property_background' && event.type === 'change') {
+				loadBackground(event.target.value.trim());
+			} else if (name === 'property_fonturl' && event.type === 'change') {
+				style.fonturl = event.target.value.trim();
+			}
+			draw();
+		};
+		form.addEventListener('input', formChanged);
+		// The Material skin sends change events for lists that don't bubble, so
+		// catch them on the way down, and handle them after the list's own
+		// handlers have filled in their fields.
+		form.addEventListener('change', function(event) {
+			setTimeout(function() {
+				formChanged(event);
+			}, 0);
+		}, true);
+	}
+	modelSelect.addEventListener('change', draw);
+	boxesCheckbox.addEventListener('change', draw);
+}
+
+[% IF pluginCustomClockHelperGallery %]
+var styles = [% pluginCustomClockHelperGalleryPreviews || '[]' %];
+var canvases = document.querySelectorAll('.cchGalleryCanvas');
+for (var i = 0; i < canvases.length; i++) {
+	preview(canvases[i], styles[i]);
+}
+[% ELSE %]
+preview(document.getElementById('cchPreviewCanvas'), [% pluginCustomClockHelperPreview || '{}' %]);
+[% END %]
+})();
+</script>

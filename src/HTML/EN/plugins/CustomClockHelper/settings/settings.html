@@ -3,6 +3,8 @@
 
 [% PROCESS plugins/CustomClockHelper/settings/subpage_chooser.html %]
 
+	[% IF pluginCustomClockHelperGallery %][% PROCESS plugins/CustomClockHelper/settings/stylepreview.html %][% END %]
+
 	[% WRAPPER setting title="SETUP_PLUGIN_CUSTOMCLOCKHELPER_FORMATS" desc="SETUP_PLUGIN_CUSTOMCLOCKHELPER_FORMATS_DESC" %]
 		<table width="100%">
 			[% last = -1 %]

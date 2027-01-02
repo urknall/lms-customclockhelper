@@ -27,6 +27,7 @@ use Slim::Utils::Misc;
 use Slim::Utils::Strings;
 
 use Data::Dumper;
+use JSON::XS;
 
 my $prefs = preferences('plugin.customclockhelper');
 my $log   = logger('plugin.customclockhelper');
@@ -103,7 +104,7 @@ sub currentPage {
 sub pages {
 	my ($class, $client, $params) = @_;
 	my @pages = ();
-	my $styles = Plugins::CustomClockHelper::Plugin::getStyles();
+	my ($styles, undef, $localKeys) = Plugins::CustomClockHelper::Plugin::getStyles();
 
 	my $galleryicon = 0;
 	my $request = Slim::Control::Request::executeRequest(undef,['can','gallery','random','?']);
@@ -136,6 +137,7 @@ sub pages {
 	my %page = (
 		'name' => Slim::Utils::Strings::string('PLUGIN_CUSTOMCLOCKHELPER_STYLESETTINGS')." ".Slim::Utils::Strings::string('SETUP_PLUGIN_CUSTOMCLOCKHELPER_NEWSTYLE'),
 		'page' => page(),
+		'action' => 'new',
 	);
 	push @pages,\%page;
 	for my $key (keys %$styles) {
@@ -157,6 +159,7 @@ sub pages {
 			my %page = (
 				'name' => Slim::Utils::Strings::string('PLUGIN_CUSTOMCLOCKHELPER_STYLESETTINGS')." ".$key,
 				'page' => page()."?style=".escape($key),
+				'group' => $localKeys->{$key} ? 'own' : 'online',
 			);
 			push @pages,\%page;
 		}
@@ -173,6 +176,7 @@ sub handler {
 	}elsif(defined($params->{'style'})) {
 		$style = Plugins::CustomClockHelper::Plugin->getStyle($params->{'style'});
 	}
+	$style = Plugins::CustomClockHelper::Fonts::normalizeStyle($style) if defined($style);
 
 	my @properties = ();
 	if(defined($style)) {
@@ -187,7 +191,7 @@ sub handler {
 		}
 	}
 
-	my @availableProperties = qw(name models contributors background backgroundtype backgrounddynamic clockposx clockposy);
+	my @availableProperties = qw(name models contributors background backgroundtype backgrounddynamic clockposx clockposy fonturl);
 	foreach my $availableProperty (@availableProperties) {
 		my $found = 0;
 		foreach my $property (@properties) {
@@ -205,6 +209,10 @@ sub handler {
 		}
 	}	
 	foreach my $item (@properties) {
+		my $token = 'SETUP_PLUGIN_CUSTOMCLOCKHELPER_STYLEPROP_'.uc($item->{'id'});
+		if(Slim::Utils::Strings::stringExists($token)) {
+			$item->{'label'} = Slim::Utils::Strings::string($token);
+		}
 		if($item->{'id'} =~ /^models$/) {
 			$item->{'type'} = 'checkboxes';
 			my @values;
@@ -334,6 +342,11 @@ sub handler {
 	if(defined($style) && ref($style->{'items'}) eq 'ARRAY' && $params->{'pluginCustomClockHelperStyleItemNo'}) {
 		my $items = $style->{'items'};
 		my $currentItem = ref($items->[$params->{'pluginCustomClockHelperStyleItemNo'}-1]) eq 'HASH' ? $items->[$params->{'pluginCustomClockHelperStyleItemNo'}-1] : {};
+		if($params->{'itemtypechange'} && !$params->{'saveSettings'}) {
+			# Another type was chosen in the form: show the fields of that type
+			# with the values entered so far, without saving anything.
+			$currentItem = { map { /^itemproperty_(.+)$/ && !ref($params->{$_}) ? ($1 => $params->{$_}) : () } keys %$params };
+		}
 		my $itemtype = $currentItem->{'itemtype'} || "timetext";
 			for my $property (keys %$currentItem) {
 				if($currentItem->{$property} ne "" && isItemTypeParameter($itemtype,$property)) {
@@ -1016,10 +1029,102 @@ sub handler {
 
 	if(defined($style)) {
 		$params->{'pluginCustomClockHelperStyle'} = Plugins::CustomClockHelper::Plugin::getStyleKey($style);
+		$params->{'pluginCustomClockHelperPreview'} = getPreviewJSON($style);
+		$params->{'pluginCustomClockHelperLabels'} = getLabelsJSON($style, \@itemproperties);
+		if(grep { $_->{'id'} eq 'fontfile' } @itemproperties) {
+			$params->{'pluginCustomClockHelperFonts'} = encodeForScript(Plugins::CustomClockHelper::Fonts::getFonts($style->{'fonturl'}));
+		}
+	}
+	# Only the hands and the dial of an analog clock use the clock position. The
+	# fields stay in the form, so values that are already there are kept.
+	my @itemTypes = map { $_->{'value'} } grep { $_->{'id'} eq 'itemtype' } @itemproperties;
+	push @itemTypes, map { $_->{'itemtype'} } grep { ref($_) eq 'HASH' } @{$style->{'items'}} if defined($style) && ref($style->{'items'}) eq 'ARRAY';
+	if(!grep { defined($_) && /^(?:clock|hour|minute|second)image$/ } @itemTypes) {
+		$_->{'hidden'} = 1 for grep { $_->{'id'} =~ /^clockpos[xy]$/ } @properties;
 	}
 	$params->{'pluginCustomClockHelperStyleProperties'} = \@properties;
 
 	return $class->SUPER::handler($client, $params);
+}
+
+# Readable names for the item editor: every id that has a translation, the
+# others are shown as they are.
+sub getLabelsJSON {
+	my ($style, $itemproperties) = @_;
+
+	my @ids = map { "ui_$_" } qw(on custom customcolor auto newitem chooseitem none defaultfont fontmissing);
+	push @ids, 'prop_font';
+	push @ids, map { "group_$_" } qw(content position look advanced);
+	push @ids, map { "typegroup_$_" } qw(time text weather music analog status meter sport other);
+	push @ids, map { "align_$_" } qw(left center right top bottom top-left top-right bottom-left bottom-right);
+	for my $property (@$itemproperties) {
+		push @ids, "prop_".$property->{'id'};
+		my $kind = { 'itemtype' => 'type', 'period' => 'period' }->{$property->{'id'}};
+		if($kind && ref($property->{'values'}) eq 'ARRAY') {
+			push @ids, map { $kind."_".$_->{'id'} } @{$property->{'values'}};
+		}
+	}
+	if(ref($style->{'items'}) eq 'ARRAY') {
+		push @ids, map { "type_".$_->{'itemtype'} } grep { ref($_) eq 'HASH' && $_->{'itemtype'} && !ref($_->{'itemtype'}) } @{$style->{'items'}};
+	}
+
+	my %labels = ();
+	for my $id (@ids) {
+		my $token = 'SETUP_PLUGIN_CUSTOMCLOCKHELPER_'.uc($id);
+		$token =~ s/[^A-Z0-9_]/_/g;
+		if(Slim::Utils::Strings::stringExists($token)) {
+			$labels{$id} = Slim::Utils::Strings::string($token);
+		}
+	}
+	return encodeForScript(\%labels) || '{}';
+}
+
+# The user's own styles for the Touch, for the previews on the first settings page.
+sub getGallery {
+	my ($styles, undef, $localKeys) = Plugins::CustomClockHelper::Plugin::getStyles();
+
+	my @gallery = ();
+	my @previews = ();
+	for my $key (sort keys %$localKeys) {
+		my $style = $styles->{$key};
+		next if !grep { defined($_) && !ref($_) && $_ eq 'touch' } (ref($style->{'models'}) eq 'ARRAY' ? @{$style->{'models'}} : ());
+		push @gallery, { 'name' => $key, 'page' => page()."?style=".escape($key) };
+		push @previews, getPreview(Plugins::CustomClockHelper::Fonts::normalizeStyle($style));
+	}
+	return (\@gallery, encodeForScript(\@previews));
+}
+
+# Style data for the live preview on the style settings page.
+sub getPreviewJSON {
+	return encodeForScript(getPreview(shift)) || 'null';
+}
+
+sub getPreview {
+	my $style = shift;
+
+	my $preview = {
+		'models' => ref($style->{'models'}) eq 'ARRAY' ? $style->{'models'} : [],
+		'items' => ref($style->{'items'}) eq 'ARRAY' ? [ map { ref($_) eq 'HASH' ? $_ : {} } @{$style->{'items'}} ] : [],
+	};
+	for my $key (qw(background backgroundtype fonturl)) {
+		$preview->{$key} = $style->{$key} if defined($style->{$key}) && !ref($style->{$key});
+	}
+	return $preview;
+}
+
+# JSON that is safe to embed inside a <script> element.
+sub encodeForScript {
+	my $data = shift;
+
+	my $json = eval { JSON::XS->new->ascii->canonical->encode($data) };
+	if($@ || !defined($json)) {
+		$log->warn("Unable to encode data for the style page: $@");
+		return undef;
+	}
+	$json =~ s/</\\u003c/g;
+	$json =~ s/>/\\u003e/g;
+	$json =~ s/&/\\u0026/g;
+	return $json;
 }
 
 sub saveHandler {
@@ -1039,6 +1144,7 @@ sub saveHandler {
 			return undef;
 		}
 		$oldStyle ||= { 'items' => [] };
+		$oldStyle = Plugins::CustomClockHelper::Fonts::normalizeStyle($oldStyle);
 		if(defined($itemId) && $itemId ne '' && ($itemId !~ /^\d+$/ || $itemId < 1 || $itemId > scalar(@{$oldStyle->{'items'}}) + 1 || ($params->{'itemdelete'} && $itemId > scalar(@{$oldStyle->{'items'}})))) {
 			$log->error("Invalid style item number: $itemId");
 			return undef;
@@ -1101,6 +1207,9 @@ sub saveHandler {
 					}
 				}
 			}
+			# Missing when the page was opened before this setting existed
+			$style->{'fonturl'} = $oldStyle->{'fonturl'} if !defined($style->{'fonturl'});
+			$style->{'fonturl'} =~ s/^\s+|\s+$//g if defined($style->{'fonturl'});
 			if(!exists $style->{'items'}) {
 				my @empty = ();
 				$style->{'items'} = \@empty;
@@ -1148,8 +1257,19 @@ sub isItemTypeParameter {
 sub getItemTypeParameters {
 	my $itemType = shift;
 
+	my @parameters = getAppletItemTypeParameters($itemType);
+	if($itemType =~ /text$/ && grep { $_ eq 'color' } @parameters) {
+		# Handled by the plugin, see _expandShadows in Plugin.pm
+		push @parameters, qw(shadowcolor shadowx shadowy);
+	}
+	return @parameters;
+}
+
+sub getAppletItemTypeParameters {
+	my $itemType = shift;
+
 	if($itemType eq 'sdttext') {	
-		return qw(itemtype visibilitygroup visibilityorder visibilitytime sdtformat period color posx posy width align fonturl fontfile fontsize margin animate order);
+		return qw(itemtype visibilitygroup visibilityorder visibilitytime sdtformat period color posx posy width height align fonturl fontfile fontsize margin animate order);
 	}elsif($itemType eq 'appleticon') {	
 		return qw(itemtype icontype visibilitygroup visibilityorder visibilitytime framewidth framerate posx posy width height order image interval);
 	}elsif($itemType eq 'applettext') {	
@@ -1181,7 +1301,7 @@ sub getItemTypeParameters {
 	}elsif($itemType eq 'sdtstockicon') {	
 		return qw(itemtype visibilitygroup visibilityorder visibilitytime posx posy width height order logotype interval stock);
 	}elsif($itemType =~ /text$/) {	
-		return qw(itemtype visibilitygroup visibilityorder visibilitytime text color posx posy width align fonturl fontfile fontsize margin animate order lineheight linelength line1fontsize line1height line2fontsize line2height line3fontsize line3height);
+		return qw(itemtype visibilitygroup visibilityorder visibilitytime text color posx posy width height align fonturl fontfile fontsize margin animate order lineheight linelength line1fontsize line1height line2fontsize line2height line3fontsize line3height);
 	}elsif($itemType =~ /^cover/) {
 		return qw(itemtype visibilitygroup visibilityorder visibilitytime posx posy size align order);
 	}elsif($itemType =~ /^elapsedimage$/) {
@@ -1193,7 +1313,7 @@ sub getItemTypeParameters {
 	}elsif($itemType =~ /image$/) {
 		return qw(itemtype visibilitygroup visibilityorder visibilitytime posx posy dynamic url);
 	}elsif($itemType eq 'timeicon') {
-		return qw(itemtype visibilitygroup visibilityorder visibilitytime posx posy width order url url.background text);
+		return qw(itemtype visibilitygroup visibilityorder visibilitytime posx posy width height order url url.background text);
 	}elsif($itemType eq 'alarmicon') {
 		return qw(itemtype visibilitygroup visibilityorder visibilitytime posx posy order framewidth framerate url url.set url.active url.snooze);
 	}elsif($itemType =~ /^rating.*icon$/) {
